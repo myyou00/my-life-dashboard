@@ -93,6 +93,10 @@ python3 -m http.server 8080   # http://localhost:8080
 
 서비스 워커는 `https://` 또는 `localhost`에서만 등록됩니다.
 
+릴리스할 때는 세 곳의 버전을 같은 번호로 올립니다: `app.js`의 `VERSION`, `sw.js`의 `CACHE`,
+그리고 `index.html`의 `styles.css?v=` · `app.js?v=` 쿼리. 쿼리가 바뀌면 이미 설치된 앱이
+서비스 워커 캐시에 남은 옛 `app.js`를 물고 새 화면만 여는 일 없이 새 파일을 받습니다.
+
 ## 개인정보·보안
 
 - 저장소에 비밀키를 커밋하지 않습니다. 키 입력란은 `type="password"`이며 저장 위치는 `localStorage`뿐입니다.

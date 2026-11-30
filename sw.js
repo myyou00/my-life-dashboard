@@ -8,8 +8,8 @@ const CACHE = 'mld-shell-v1.1.0';
 const SHELL = [
   './',
   './index.html',
-  './styles.css',
-  './app.js',
+  './styles.css?v=1.1.0',
+  './app.js?v=1.1.0',
   './manifest.webmanifest',
   './icon.svg',
   './icons/icon-192.png',
