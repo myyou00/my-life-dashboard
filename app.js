@@ -1772,8 +1772,13 @@
   // ---------------------------------------------------------------- 시작
   function init() {
     state.settings = loadSettings();
-    state.news.topic = storageGet(K.topic, 'main') || 'main';
-    state.chat = storageGet(K.chat, []) || [];
+    const topicIds = NEWS_TOPICS.map(function (t) { return t.id; });
+    const savedTopic = storageGet(K.topic, 'main');
+    state.news.topic = topicIds.indexOf(savedTopic) !== -1 ? savedTopic : 'main';
+    const savedChat = storageGet(K.chat, []);
+    state.chat = Array.isArray(savedChat) ? savedChat.filter(function (m) {
+      return m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string';
+    }) : [];
 
     renderNewsTopics();
     renderQuickChips();
