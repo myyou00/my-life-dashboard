@@ -210,17 +210,19 @@
       <label class="select-label">모델
         <select id="ai-model"></select>
       </label>
-      <button id="ai-clear" class="ghost-btn" type="button">대화 지우기</button>
     </div>
     <div class="field" id="ai-model-custom-wrap" hidden>
       <label for="ai-model-custom">모델 이름</label>
       <input id="ai-model-custom" type="text" placeholder="예: gemini-2.5-flash" autocomplete="off" spellcheck="false">
     </div>
 
-    <label class="switch">
-      <input type="checkbox" id="ai-context" checked>
-      <span>대시보드 데이터를 함께 보내기</span>
-    </label>
+    <div class="row-between">
+      <label class="switch">
+        <input type="checkbox" id="ai-context" checked>
+        <span>대시보드 데이터를 함께 보내기</span>
+      </label>
+      <button id="ai-clear" class="ghost-btn" type="button">대화 지우기</button>
+    </div>
 
     <div id="ai-log" class="chat" aria-live="polite"></div>
     <div class="chips" id="ai-chips"></div>
