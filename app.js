@@ -7,7 +7,7 @@
 
 (function () {
   // ---------------------------------------------------------------- 상수
-  const VERSION = '1.1.0';
+  const VERSION = '1.1.1';
   const TZ = 'Asia/Seoul';
   const OPEN_METEO = 'https://api.open-meteo.com/v1/forecast';
   const OPEN_METEO_AIR = 'https://air-quality-api.open-meteo.com/v1/air-quality';
@@ -17,6 +17,11 @@
   const AIRKOREA = 'https://apis.data.go.kr/B552584/ArpltnInforInqireSvc/getMsrstnAcctoRltmMesureDnsty';
   const OPENAI = 'https://api.openai.com/v1/chat/completions';
   const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+  // Gemini 기본 모델 — Google이 모델을 내리면 이 값과 PROVIDERS.gemini.models만 고치면 됩니다.
+  const GEMINI_PREFERRED = 'gemini-3.8-flash';
+  // 2026-12 Google이 신규 API 키에 제공을 중단한 모델. 예전 설정이 남아 있으면 한 번 옮깁니다.
+  const GEMINI_LEGACY_MODELS = ['gemini-2.0-flash', 'gemini-2.5-flash'];
+  let geminiMovedFrom = ''; // 예전 설정을 자동으로 옮겼을 때만 채워집니다(시작할 때 안내용)
 
   const K = {
     settings: 'mld:settings',
@@ -35,7 +40,7 @@
     place: { name: '인덕원 (안양)', lat: 37.3997, lon: 126.9766 },
     provider: 'openai',
     model: 'gpt-4o-mini',
-    geminiModel: 'gemini-2.5-flash',
+    geminiModel: GEMINI_PREFERRED,
     includeContext: true,
     thresholds: { pm25: 36, pm10: 81, diurnal: 10, pop: 60 },
     keywords: ['육아', '주거', '청년'],
@@ -64,10 +69,11 @@
       key: 'gemini',
       modelField: 'geminiModel',
       missingKeyToast: '먼저 Gemini API 키를 저장해 주세요',
-      modelPlaceholder: '예: gemini-2.5-flash',
+      modelPlaceholder: '예: gemini-3.8-flash',
       models: [
-        { value: 'gemini-2.5-flash', label: 'gemini-2.5-flash · 무료 기본' },
-        { value: 'gemini-2.0-flash', label: 'gemini-2.0-flash · 빠름' }
+        { value: 'gemini-3.8-flash', label: 'gemini-3.8-flash · 기본' },
+        { value: 'gemini-3.5-flash', label: 'gemini-3.5-flash · 이전 모델' },
+        { value: 'gemini-2.5-flash', label: 'gemini-2.5-flash · 신규 키는 사용 불가' }
       ]
     }
   };
@@ -202,11 +208,20 @@
       provider: saved.provider === 'gemini' ? 'gemini' : DEFAULTS.provider,
       model: typeof saved.model === 'string' && saved.model ? saved.model : DEFAULTS.model,
       geminiModel: typeof saved.geminiModel === 'string' && saved.geminiModel ? saved.geminiModel : DEFAULTS.geminiModel,
+      geminiModelMigrated: saved.geminiModelMigrated === true,
       includeContext: saved.includeContext !== false,
       thresholds: Object.assign({}, DEFAULTS.thresholds, saved.thresholds || {}),
       keywords: Array.isArray(saved.keywords) ? saved.keywords : DEFAULTS.keywords.slice(),
       airStation: typeof saved.airStation === 'string' ? saved.airStation : DEFAULTS.airStation
     };
+    // 예전에 저장한 gemini-2.5-flash·gemini-2.0-flash는 지금 키로 호출하면 404가 납니다.
+    // 한 번만 최신 모델로 옮기고, 이후에 직접 고른 모델은 그대로 둡니다.
+    if (GEMINI_LEGACY_MODELS.indexOf(s.geminiModel) !== -1 && !s.geminiModelMigrated) {
+      s.geminiModel = GEMINI_PREFERRED;
+      s.geminiModelMigrated = true;
+      storageSet(K.settings, s);
+      geminiMovedFrom = saved.geminiModel;
+    }
     return s;
   }
   function saveSettings() {
@@ -1211,6 +1226,76 @@
     saveSettings();
   }
 
+  // ---------------------------------------------------------------- Gemini 모델 자동 선택
+  // 응답의 모델 이름은 'models/gemini-3.8-flash' 형태입니다.
+  function geminiModelName(m) {
+    return String((m && (m.name || m.baseModelId)) || '').replace(/^models\//, '');
+  }
+
+  // GET /v1beta/models 응답에서 generateContent를 지원하는 모델만 추립니다.
+  function geminiGenerateModels(data) {
+    const list = data && Array.isArray(data.models) ? data.models : [];
+    const out = [];
+    list.forEach(function (m) {
+      const methods = m && m.supportedGenerationMethods;
+      if (Array.isArray(methods) && methods.indexOf('generateContent') !== -1) {
+        const name = geminiModelName(m);
+        if (name && out.indexOf(name) === -1) out.push(name);
+      }
+    });
+    return out;
+  }
+
+  function geminiVersion(name) {
+    const hit = /^gemini-(\d+(?:\.\d+)?)/.exec(String(name || ''));
+    return hit ? Number(hit[1]) : 0;
+  }
+
+  // 쓸 수 있는 모델 중 최신 Flash를 고릅니다(gemini-3.8-flash 우선).
+  function pickGeminiModel(available) {
+    const list = Array.isArray(available) ? available : [];
+    if (!list.length) return '';
+    if (list.indexOf(GEMINI_PREFERRED) !== -1) return GEMINI_PREFERRED;
+    const flash = list.filter(function (name) {
+      return /flash/.test(name) && name.indexOf('image') === -1 && name.indexOf('tts') === -1 && name.indexOf('live') === -1;
+    });
+    const pool = flash.length ? flash : list.slice();
+    let best = '';
+    pool.forEach(function (name) {
+      if (!best || geminiVersion(name) > geminiVersion(best)) best = name;
+    });
+    return best;
+  }
+
+  // 모델을 바꾸고 화면·저장소에 반영합니다. 바꿨으면 새 이름을 돌려줍니다.
+  function switchGeminiModel(name, message) {
+    const next = String(name || '').replace(/^models\//, '');
+    if (!next || next === state.settings.geminiModel) return '';
+    state.settings.geminiModel = next;
+    state.settings.geminiModelMigrated = true;
+    saveSettings();
+    renderModelSelect();
+    if (message) toast(message.replace('{model}', next));
+    return next;
+  }
+
+  // 지금 고른 모델을 쓸 수 없으면 최신 Flash로 바꿉니다. {model}은 토스트에 넣을 새 모델 이름입니다.
+  function ensureGeminiModel(available, message) {
+    const list = Array.isArray(available) ? available : [];
+    if (!list.length) return '';
+    const current = state.settings.geminiModel || '';
+    if (current && list.indexOf(current) !== -1) return '';
+    return switchGeminiModel(pickGeminiModel(list), message);
+  }
+
+  // 404 문구에서 Google이 알려 준 대체 모델("... use models/gemini-3.8-flash ...")을 읽습니다.
+  function geminiSuggestedModel(err) {
+    const data = err && err.data;
+    const msg = String((data && data.error && data.error.message) || (err && err.message) || '');
+    const hit = /use\s+models\/([A-Za-z0-9][A-Za-z0-9.\-_]*)/i.exec(msg);
+    return hit ? hit[1] : '';
+  }
+
   function renderModelSelect() {
     const sel = $('#ai-model');
     if (!sel) return;
@@ -1584,11 +1669,12 @@
     }
     if (err.status === 403) return '이 키에 권한이 없어요. Google AI Studio에서 키를 다시 만들어 주세요.';
     if (err.status === 404) {
-      return '선택한 Gemini 모델을 찾을 수 없어요. 모델을 gemini-2.5-flash로 바꿔 보세요. (' +
+      return '선택한 Gemini 모델을 지금은 쓸 수 없어요. 모델을 ' + GEMINI_PREFERRED +
+        '로 바꾸거나, 설정 → API 키의 연결 테스트로 쓸 수 있는 모델을 확인해 주세요. (' +
         (gerr.message || err.message) + ')';
     }
     if (err.status === 429 || has('RESOURCE_EXHAUSTED') || has('quota')) {
-      return 'Gemini 무료 사용량 한도를 넘었어요. 1분쯤 뒤 다시 시도하거나, 한도가 남은 다른 모델(예: gemini-2.0-flash)을 골라 주세요.';
+      return 'Gemini 무료 사용량 한도를 넘었어요. 1분쯤 뒤 다시 시도하거나, 한도가 남은 다른 모델(예: ' + GEMINI_PREFERRED + ')을 골라 주세요.';
     }
     if (err.status === 400) return '요청이 거부됐어요: ' + (gerr.message || err.message);
     if (typeof err.status !== 'number') {
@@ -1624,6 +1710,29 @@
     return reply;
   }
 
+  function geminiGenerate(key, model, body) {
+    const url = GEMINI_BASE + '/models/' + encodeURIComponent(model) +
+      ':generateContent?key=' + encodeURIComponent(key);
+    return fetchJSON(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    }, 70000);
+  }
+
+  // 404(모델 없음·신규 사용자 제공 중단)일 때 쓸 모델을 정합니다.
+  // Google이 알려 준 모델을 먼저 쓰고, 없으면 /v1beta/models에서 최신 Flash를 고릅니다.
+  async function resolveGeminiModel(key, err) {
+    const suggested = geminiSuggestedModel(err);
+    if (suggested) return switchGeminiModel(suggested, 'Google이 안내한 모델 {model}로 바꿨어요');
+    try {
+      const data = await fetchJSON(GEMINI_BASE + '/models?key=' + encodeURIComponent(key), null, 20000);
+      return ensureGeminiModel(geminiGenerateModels(data), '쓸 수 있는 최신 모델 {model}로 바꿨어요');
+    } catch (e) {
+      return '';
+    }
+  }
+
   async function askGemini(key, model) {
     const contents = state.chat.slice(-12).map(function (m) {
       return { role: m.role === 'user' ? 'user' : 'model', parts: [{ text: m.content }] };
@@ -1636,13 +1745,18 @@
     const sys = systemPrompt();
     if (sys) body.systemInstruction = { parts: [{ text: sys }] };
 
-    const url = GEMINI_BASE + '/models/' + encodeURIComponent(model) +
-      ':generateContent?key=' + encodeURIComponent(key);
-    const data = await fetchJSON(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    }, 70000);
+    let usedModel = model;
+    let data;
+    try {
+      data = await geminiGenerate(key, usedModel, body);
+    } catch (err) {
+      // 모델이 내려간 경우(404)에만 자동으로 최신 Flash로 바꿔 한 번 다시 시도합니다.
+      if (!err || err.status !== 404) throw err;
+      const next = await resolveGeminiModel(key, err);
+      if (!next || next === usedModel) throw err;
+      usedModel = next;
+      data = await geminiGenerate(key, usedModel, body);
+    }
 
     const cand = data && data.candidates && data.candidates[0];
     const parts = cand && cand.content && cand.content.parts;
@@ -1903,13 +2017,14 @@
     if (btn) { btn.disabled = true; btn.textContent = '확인 중…'; }
     try {
       const data = await fetchJSON(GEMINI_BASE + '/models?key=' + encodeURIComponent(key), null, 20000);
-      const models = data && Array.isArray(data.models) ? data.models : [];
-      let usable = 0;
-      models.forEach(function (m) {
-        const methods = m && m.supportedGenerationMethods;
-        if (Array.isArray(methods) && methods.indexOf('generateContent') !== -1) usable++;
-      });
-      toast('연결 성공 · 쓸 수 있는 Gemini 모델 ' + usable + '개');
+      const usable = geminiGenerateModels(data);
+      const switched = ensureGeminiModel(usable, '연결 성공 · 지금 모델을 쓸 수 없어 {model}로 바꿨어요');
+      if (!switched && usable.length) {
+        toast('연결 성공 · 쓸 수 있는 Gemini 모델 ' + usable.length + '개 · 지금 모델(' +
+          (state.settings.geminiModel || '직접 입력') + ')도 사용 가능');
+      } else if (!switched) {
+        toast('연결 성공 · 다만 이 키로 쓸 수 있는 모델을 찾지 못했어요');
+      }
     } catch (e) {
       toast('연결 실패: ' + geminiErrorText(e));
     } finally {
@@ -2050,6 +2165,9 @@
       } else {
         $('#ai-model-custom-wrap').hidden = true;
         saveModel(v);
+        if (activeProvider() === 'gemini' && GEMINI_LEGACY_MODELS.indexOf(v) !== -1) {
+          toast(v + '는 새 Gemini 키에서 안 열릴 수 있어요. ' + GEMINI_PREFERRED + '를 권해요');
+        }
       }
     });
     $('#ai-model-custom').addEventListener('change', function () {
@@ -2223,6 +2341,9 @@
     bindEvents();
     renderSettings();
     updateKeyStates();
+    if (geminiMovedFrom) {
+      toast('Gemini 모델을 ' + state.settings.geminiModel + '로 바꿨어요 (' + geminiMovedFrom + '는 새 키에서 쓸 수 없어요)');
+    }
 
     const hash = (location.hash || '').replace('#', '');
     const allowed = ['home', 'news', 'benefits', 'assistant', 'settings'];

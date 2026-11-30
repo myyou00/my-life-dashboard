@@ -42,7 +42,9 @@
 
 <https://aistudio.google.com/app/apikey>에서 무료 키를 만들고 앱 → 설정 → API 키 → **Gemini API 키**에 저장합니다.
 비서 탭이나 설정 탭의 **제공자**를 `Google Gemini`로 바꾸면 Gemini로 답합니다.
-기본 모델은 `gemini-2.5-flash`, 그 밖에 `gemini-2.0-flash` 또는 직접 입력을 쓸 수 있습니다.
+기본 모델은 `gemini-3.8-flash`이고, `gemini-3.5-flash`·`gemini-2.5-flash` 또는 직접 입력을 쓸 수 있습니다.
+예전에 저장한 `gemini-2.5-flash`·`gemini-2.0-flash`는 Google이 신규 키에 제공을 중단해, 앱이 처음 열릴 때 최신 모델로 자동으로 옮깁니다.
+`연결 테스트`를 누르면 키로 쓸 수 있는 모델(`generateContent` 지원)을 확인해 지금 모델을 쓸 수 없을 때 최신 모델로 바꿔 줍니다.
 무료 사용량 한도를 넘으면 안내 문구가 뜨고 잠시 뒤 다시 시도하면 됩니다.
 
 ## 오늘 요약 복사
