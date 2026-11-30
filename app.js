@@ -1,13 +1,13 @@
 /* 내 삶 대시보드 — app.js
  * 날씨·미세먼지(Open-Meteo), 뉴스(Google News RSS), 보조금24(data.go.kr),
- * 기상청 단기예보 / 에어코리아(선택), OpenAI 비서.
+ * 기상청 단기예보 / 에어코리아(선택), OpenAI · Google Gemini 비서.
  * 모든 키는 브라우저 localStorage에만 저장됩니다.
  */
 'use strict';
 
 (function () {
   // ---------------------------------------------------------------- 상수
-  const VERSION = '1.0.0';
+  const VERSION = '1.1.0';
   const TZ = 'Asia/Seoul';
   const OPEN_METEO = 'https://api.open-meteo.com/v1/forecast';
   const OPEN_METEO_AIR = 'https://air-quality-api.open-meteo.com/v1/air-quality';
@@ -16,10 +16,12 @@
   const KMA_FCST = 'https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getVilageFcst';
   const AIRKOREA = 'https://apis.data.go.kr/B552584/ArpltnInforInqireSvc/getMsrstnAcctoRltmMesureDnsty';
   const OPENAI = 'https://api.openai.com/v1/chat/completions';
+  const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
   const K = {
     settings: 'mld:settings',
     openai: 'mld:openaiKey',
+    gemini: 'mld:geminiKey',
     data: 'mld:dataKey',
     chat: 'mld:chat',
     cacheWeather: 'mld:cache:weather',
@@ -31,11 +33,43 @@
 
   const DEFAULTS = {
     place: { name: '인덕원 (안양)', lat: 37.3997, lon: 126.9766 },
+    provider: 'openai',
     model: 'gpt-4o-mini',
+    geminiModel: 'gemini-2.5-flash',
     includeContext: true,
     thresholds: { pm25: 36, pm10: 81, diurnal: 10, pop: 60 },
     keywords: ['육아', '주거', '청년'],
     airStation: ''
+  };
+
+  // 비서 제공자별 설정 — 모델 목록과 키 안내를 한 곳에서 관리합니다.
+  const PROVIDERS = {
+    openai: {
+      id: 'openai',
+      label: 'OpenAI',
+      key: 'openai',
+      modelField: 'model',
+      missingKeyToast: '먼저 OpenAI API 키를 저장해 주세요',
+      modelPlaceholder: '예: gpt-4.1-mini',
+      models: [
+        { value: 'gpt-4o-mini', label: 'gpt-4o-mini · 빠르고 저렴' },
+        { value: 'gpt-4.1-mini', label: 'gpt-4.1-mini · 균형' },
+        { value: 'gpt-4.1', label: 'gpt-4.1 · 고성능' },
+        { value: 'gpt-4o', label: 'gpt-4o' }
+      ]
+    },
+    gemini: {
+      id: 'gemini',
+      label: 'Google Gemini',
+      key: 'gemini',
+      modelField: 'geminiModel',
+      missingKeyToast: '먼저 Gemini API 키를 저장해 주세요',
+      modelPlaceholder: '예: gemini-2.5-flash',
+      models: [
+        { value: 'gemini-2.5-flash', label: 'gemini-2.5-flash · 무료 기본' },
+        { value: 'gemini-2.0-flash', label: 'gemini-2.0-flash · 빠름' }
+      ]
+    }
   };
 
   const NEWS_TOPICS = [
@@ -165,7 +199,9 @@
     const saved = storageGet(K.settings, {}) || {};
     const s = {
       place: Object.assign({}, DEFAULTS.place, saved.place || {}),
+      provider: saved.provider === 'gemini' ? 'gemini' : DEFAULTS.provider,
       model: typeof saved.model === 'string' && saved.model ? saved.model : DEFAULTS.model,
+      geminiModel: typeof saved.geminiModel === 'string' && saved.geminiModel ? saved.geminiModel : DEFAULTS.geminiModel,
       includeContext: saved.includeContext !== false,
       thresholds: Object.assign({}, DEFAULTS.thresholds, saved.thresholds || {}),
       keywords: Array.isArray(saved.keywords) ? saved.keywords : DEFAULTS.keywords.slice(),
@@ -1153,6 +1189,247 @@
     '관심 키워드 지원사업 신청 일정 정리'
   ];
 
+  // ---------------------------------------------------------------- 비서 제공자
+  function activeProvider() {
+    return state.settings && state.settings.provider === 'gemini' ? 'gemini' : 'openai';
+  }
+  function providerInfo() {
+    return PROVIDERS[activeProvider()];
+  }
+  function providerKeyName(provider) {
+    return (provider || activeProvider()) === 'gemini' ? K.gemini : K.openai;
+  }
+  function activeKey() {
+    return storageGet(providerKeyName(activeProvider()), null);
+  }
+  function savedModel() {
+    return activeProvider() === 'gemini' ? state.settings.geminiModel : state.settings.model;
+  }
+  function saveModel(value) {
+    if (activeProvider() === 'gemini') state.settings.geminiModel = value;
+    else state.settings.model = value;
+    saveSettings();
+  }
+
+  function renderModelSelect() {
+    const sel = $('#ai-model');
+    if (!sel) return;
+    const info = providerInfo();
+    const current = savedModel() || '';
+    sel.textContent = '';
+    let matched = false;
+    info.models.forEach(function (m) {
+      const opt = el('option', null, m.label);
+      opt.value = m.value;
+      if (m.value === current) matched = true;
+      sel.appendChild(opt);
+    });
+    const custom = el('option', null, '직접 입력…');
+    custom.value = '__custom';
+    sel.appendChild(custom);
+    sel.value = matched ? current : '__custom';
+
+    const wrap = $('#ai-model-custom-wrap');
+    const input = $('#ai-model-custom');
+    if (input) input.placeholder = info.modelPlaceholder;
+    if (wrap) wrap.hidden = sel.value !== '__custom';
+    if (input) input.value = sel.value === '__custom' && !matched ? current : '';
+  }
+
+  function setProvider(name) {
+    const next = name === 'gemini' ? 'gemini' : 'openai';
+    if (state.settings.provider === next) return;
+    state.settings.provider = next;
+    saveSettings();
+    renderModelSelect();
+    updateKeyStates();
+    toast(next === 'gemini' ? 'Google Gemini로 바꿨어요 (무료 한도 있음)' : 'OpenAI로 바꿨어요');
+  }
+
+  // ---------------------------------------------------------------- 대시보드 요약
+  function buildDashboardSummary() {
+    const lines = [];
+    const out = function (s) { lines.push(s); };
+    const place = state.settings.place;
+    const week = ['일', '월', '화', '수', '목', '금', '토'];
+    const num0 = function (v) { const n = num(v); return n === null ? 0 : n; };
+
+    out('# 내 삶 대시보드 요약');
+    out('- 만든 시각: ' + nowKorean());
+    out('- 지역: ' + place.name + ' (' + Number(place.lat).toFixed(3) + ', ' + Number(place.lon).toFixed(3) + ')');
+    out('');
+
+    // 1. 날씨·예보
+    out('## 1. 날씨·예보');
+    const w = state.weather;
+    const cur = w && w.current;
+    if (cur) {
+      const info = wmo(cur.weather_code);
+      out('- 지금: ' + Math.round(num0(cur.temperature_2m)) + '°C ' + info[1] + ' ' + info[0] +
+        ' · 체감 ' + Math.round(num0(cur.apparent_temperature)) + '°C' +
+        ' · 습도 ' + Math.round(num0(cur.relative_humidity_2m)) + '%' +
+        ' · 바람 ' + Math.round(num0(cur.wind_speed_10m)) + 'm/s');
+      if (num0(cur.precipitation) > 0) out('- 강수: ' + cur.precipitation + 'mm');
+    } else {
+      out('- 지금 날씨를 불러오지 못했습니다.');
+    }
+    const daily = w && w.daily;
+    if (daily && daily.time && daily.time.length) {
+      out('- 오늘 기온: 최저 ' + Math.round(num0(daily.temperature_2m_min[0])) + '° / 최고 ' +
+        Math.round(num0(daily.temperature_2m_max[0])) + '°');
+      out('');
+      out('### 주간 예보');
+      const days = Math.min(5, daily.time.length);
+      for (let i = 0; i < days; i++) {
+        const d = new Date(daily.time[i] + 'T00:00:00');
+        const label = i === 0 ? '오늘' : (i === 1 ? '내일' : week[d.getDay()] + '요일');
+        const pop = daily.precipitation_probability_max ? num0(daily.precipitation_probability_max[i]) : 0;
+        out('- ' + label + ' (' + daily.time[i] + '): ' + Math.round(num0(daily.temperature_2m_min[i])) + '~' +
+          Math.round(num0(daily.temperature_2m_max[i])) + '° ' + wmo(daily.weather_code ? daily.weather_code[i] : 0)[0] +
+          ', 강수 ' + Math.round(pop) + '%');
+      }
+      const hourly = w.hourly;
+      if (hourly && hourly.time) {
+        const nowKey = String((cur && cur.time) || '').slice(0, 13);
+        let start = hourly.time.findIndex(function (t) { return String(t).slice(0, 13) === nowKey; });
+        if (start < 0) start = 0;
+        const bits = [];
+        const end = Math.min(start + 6, hourly.time.length);
+        for (let i = start + 1; i < end; i++) {
+          const pop = hourly.precipitation_probability ? num0(hourly.precipitation_probability[i]) : 0;
+          bits.push(clockText(hourly.time[i]) + ' ' + Math.round(num0(hourly.temperature_2m[i])) + '°' +
+            (pop > 0 ? '(' + Math.round(pop) + '%)' : ''));
+        }
+        if (bits.length) out('- 앞으로 6시간: ' + bits.join(' · '));
+      }
+    } else {
+      out('- 예보를 불러오지 못했습니다.');
+    }
+    out('');
+
+    // 2. 미세먼지·추세
+    out('## 2. 미세먼지·추세');
+    const air = state.air && state.air.current;
+    if (air) {
+      const v25 = num(air.pm2_5), v10 = num(air.pm10);
+      out('- 초미세먼지 PM2.5: ' + (v25 === null ? '?' : Math.round(v25) + '㎍/㎥ (' + pm25Grade(v25).label + ')'));
+      out('- 미세먼지 PM10: ' + (v10 === null ? '?' : Math.round(v10) + '㎍/㎥ (' + pm10Grade(v10).label + ')'));
+      out('- 추세: ' + trendText(state.air));
+      out('- 자료 기준: ' + (state.airTs ? timeAgo(state.airTs) : '–') + ' · Open-Meteo 대기질 모델');
+    } else {
+      out('- 미세먼지를 불러오지 못했습니다.');
+    }
+    out('');
+
+    // 3. 주요 뉴스
+    out('## 3. 주요 뉴스');
+    const newsTopic = NEWS_TOPICS.filter(function (t) { return t.id === state.news.topic; })[0];
+    if (state.news.items && state.news.items.length) {
+      out('(' + (newsTopic ? newsTopic.label : '주요') + ' 뉴스 · ' +
+        (state.news.ts ? timeAgo(state.news.ts) + ' 업데이트' : '업데이트 시각 미상') + ')');
+      state.news.items.slice(0, 8).forEach(function (n, i) {
+        out((i + 1) + '. ' + n.title + (n.source ? ' — ' + n.source : ''));
+      });
+    } else {
+      out('- 뉴스를 불러오지 못했거나 아직 없습니다.');
+    }
+    out('');
+
+    // 4. 지원사업 매칭
+    out('## 4. 지원사업 매칭');
+    const keywords = benefitKeys();
+    out('- 관심 키워드: ' + (keywords.length ? keywords.join(', ') : '없음'));
+    if (state.benefits.sample) {
+      out('- 실제 지원사업 목록은 아직 불러오지 않았습니다 (data.go.kr 인증키 필요).');
+    } else {
+      const matched = state.benefits.items.filter(benefitMatchesKeyword);
+      const pool = matched.length ? matched : state.benefits.items.slice(0, 5);
+      if (matched.length) {
+        out('- 키워드 매칭 ' + matched.length + '건 (불러온 ' + state.benefits.items.length + '건 중)');
+      } else {
+        out('- 키워드 매칭 없음 · 참고용 최근 목록');
+      }
+      pool.slice(0, 5).forEach(function (b) {
+        out('- ' + (b['서비스명'] || '(이름 없음)') + ' · ' + (b['소관기관명'] || '기관 미상') +
+          ' · 신청기한 ' + (b['신청기한'] || '미상'));
+      });
+    }
+    out('');
+
+    // 5. 알림 현황
+    out('## 5. 알림 현황');
+    const alerts = computeAlerts();
+    if (alerts.length) {
+      alerts.forEach(function (a) { out('- ' + a.icon + ' ' + a.title + ' — ' + a.detail); });
+    } else {
+      out('- 지금은 기준을 넘는 항목이 없습니다.');
+    }
+    const th = state.settings.thresholds;
+    out('- 알림 기준: 초미세먼지 ' + th.pm25 + '㎍/㎥ · 미세먼지 ' + th.pm10 + '㎍/㎥ · 일교차 ' +
+      th.diurnal + '℃ · 강수확률 ' + th.pop + '%');
+    out('');
+
+    // 6. 입력창 메모
+    const memo = $('#ai-input') ? $('#ai-input').value.trim() : '';
+    if (memo) {
+      out('## 6. 메모 (비서 입력창에 적어 둔 내용)');
+      out(memo);
+    }
+    return lines.join('\n');
+  }
+
+  function fallbackCopy(text) {
+    let ok = false;
+    let ta = null;
+    try {
+      ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-1000px';
+      ta.style.left = '-1000px';
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, ta.value.length);
+      ok = document.execCommand('copy');
+    } catch (e) {
+      ok = false;
+    } finally {
+      if (ta && ta.parentNode) ta.parentNode.removeChild(ta);
+    }
+    return ok;
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(function () { return true; }, function () {
+        return fallbackCopy(text);
+      });
+    }
+    return Promise.resolve(fallbackCopy(text));
+  }
+
+  function copyDashboardSummary() {
+    const text = buildDashboardSummary();
+    const label = $('#ai-summary-state');
+    copyText(text).then(function (ok) {
+      if (ok) {
+        if (label) label.textContent = text.split('\n').length + '줄 요약을 복사했어요 · ' + clockText(new Date().toISOString());
+        toast('대시보드 요약을 복사했어요! Claude 앱에 바로 붙여넣어 보세요.');
+        return;
+      }
+      const input = $('#ai-input');
+      if (input) {
+        input.value = text;
+        input.style.height = 'auto';
+        input.style.height = Math.min(120, input.scrollHeight) + 'px';
+        input.focus();
+        input.select();
+      }
+      toast('자동 복사가 안 돼 입력창에 넣었어요. 길게 눌러 복사해 주세요.');
+    });
+  }
+
   function dashboardContext() {
     const lines = [];
     const place = state.settings.place;
@@ -1200,7 +1477,7 @@
     return text.slice(0, 1600);
   }
 
-  function buildMessages() {
+  function systemPrompt() {
     const sys = [
       '너는 장태진님의 개인 비서다. 한국어로 답한다.',
       '간결하고 실행 가능하게, 모바일 화면에서 읽기 좋게 짧은 문장과 불릿으로 쓴다.',
@@ -1209,8 +1486,7 @@
     ];
     const ctx = state.settings.includeContext ? dashboardContext() : '';
     if (ctx) sys.push('아래는 방금 대시보드에서 불러온 실제 데이터다. 질문에 답할 때 근거로 사용한다.\n' + ctx);
-    const history = state.chat.slice(-12).map(function (m) { return { role: m.role, content: m.content }; });
-    return [{ role: 'system', content: sys.join('\n\n') }].concat(history);
+    return sys.join('\n\n');
   }
 
   function currentModel() {
@@ -1273,7 +1549,7 @@
     storageSet(K.chat, state.chat.slice(-24));
   }
 
-  function aiErrorText(err) {
+  function openaiErrorText(err) {
     if (!err) return '알 수 없는 오류가 발생했어요.';
     if (err.name === 'AbortError') return '응답이 너무 오래 걸려 중단했어요. 다시 시도해 주세요.';
     if (err.status === 401) return 'OpenAI API 키가 올바르지 않거나 만료됐어요. 설정 → API 키에서 다시 저장해 주세요.';
@@ -1284,10 +1560,115 @@
     return '오류: ' + (err.message || '네트워크를 확인해 주세요.');
   }
 
+  function geminiErrorText(err) {
+    if (!err) return '알 수 없는 오류가 발생했어요.';
+    if (err.friendly) return err.message;
+    if (err.name === 'AbortError') return '응답이 너무 오래 걸려 중단했어요. 다시 시도해 주세요.';
+    const data = err.data || {};
+    const gerr = data.error || {};
+    const reasons = [];
+    if (Array.isArray(gerr.details)) {
+      gerr.details.forEach(function (d) { if (d && d.reason) reasons.push(String(d.reason)); });
+    }
+    if (Array.isArray(gerr.errors)) {
+      gerr.errors.forEach(function (d) { if (d && d.reason) reasons.push(String(d.reason)); });
+    }
+    const joined = [String(gerr.status || ''), String(gerr.message || ''), reasons.join(' ')].join(' ');
+    const has = function (needle) { return joined.indexOf(needle) !== -1; };
+
+    if (has('API_KEY_INVALID') || has('API key not valid') || has('API_KEY_MISSING')) {
+      return 'Gemini API 키가 올바르지 않아요. 설정 → API 키의 Gemini API 키를 다시 저장해 주세요.';
+    }
+    if (has('API_KEY_SERVICE_BLOCKED') || has('SERVICE_DISABLED') || has('PERMISSION_DENIED')) {
+      return '이 키로는 Gemini API를 쓸 수 없어요. Google AI Studio에서 키와 API 사용 설정을 확인해 주세요.';
+    }
+    if (err.status === 403) return '이 키에 권한이 없어요. Google AI Studio에서 키를 다시 만들어 주세요.';
+    if (err.status === 404) {
+      return '선택한 Gemini 모델을 찾을 수 없어요. 모델을 gemini-2.5-flash로 바꿔 보세요. (' +
+        (gerr.message || err.message) + ')';
+    }
+    if (err.status === 429 || has('RESOURCE_EXHAUSTED') || has('quota')) {
+      return 'Gemini 무료 사용량 한도를 넘었어요. 1분쯤 뒤 다시 시도하거나, 한도가 남은 다른 모델(예: gemini-2.0-flash)을 골라 주세요.';
+    }
+    if (err.status === 400) return '요청이 거부됐어요: ' + (gerr.message || err.message);
+    if (typeof err.status !== 'number') {
+      return 'Gemini에 연결하지 못했어요. 네트워크를 확인해 주세요. (' + (err.message || 'fetch 실패') + ')';
+    }
+    return 'Gemini 오류: ' + (gerr.message || err.message || '알 수 없는 오류');
+  }
+
+  function aiErrorText(err) {
+    if (activeProvider() === 'gemini') return geminiErrorText(err);
+    return openaiErrorText(err);
+  }
+
+  async function askOpenAI(key, model) {
+    const history = state.chat.slice(-12).map(function (m) { return { role: m.role, content: m.content }; });
+    const messages = [{ role: 'system', content: systemPrompt() }].concat(history);
+    const data = await fetchJSON(OPENAI, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + key
+      },
+      body: JSON.stringify({
+        model: model,
+        messages: messages,
+        temperature: 0.4,
+        max_tokens: 900
+      })
+    }, 70000);
+    const reply = data && data.choices && data.choices[0] && data.choices[0].message
+      ? String(data.choices[0].message.content || '').trim()
+      : '';
+    return reply;
+  }
+
+  async function askGemini(key, model) {
+    const contents = state.chat.slice(-12).map(function (m) {
+      return { role: m.role === 'user' ? 'user' : 'model', parts: [{ text: m.content }] };
+    });
+    while (contents.length && contents[0].role !== 'user') contents.shift();
+    const body = {
+      contents: contents,
+      generationConfig: { temperature: 0.4, maxOutputTokens: 2048 }
+    };
+    const sys = systemPrompt();
+    if (sys) body.systemInstruction = { parts: [{ text: sys }] };
+
+    const url = GEMINI_BASE + '/models/' + encodeURIComponent(model) +
+      ':generateContent?key=' + encodeURIComponent(key);
+    const data = await fetchJSON(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    }, 70000);
+
+    const cand = data && data.candidates && data.candidates[0];
+    const parts = cand && cand.content && cand.content.parts;
+    let reply = '';
+    if (Array.isArray(parts)) {
+      parts.forEach(function (p) {
+        if (p && p.thought !== true && typeof p.text === 'string') reply += p.text;
+      });
+    }
+    reply = reply.trim();
+    if (!reply) {
+      const block = data && data.promptFeedback && data.promptFeedback.blockReason;
+      const finish = cand && cand.finishReason;
+      const mine = new Error('Gemini가 이 내용에는 답하지 않았어요' + (block || finish ? ' (' + (block || finish) + ')' : '') +
+        '. 질문을 조금 바꿔 다시 보내 주세요.');
+      mine.friendly = true;
+      throw mine;
+    }
+    return reply;
+  }
+
   async function sendChat(text) {
-    const key = storageGet(K.openai, null);
+    const provider = activeProvider();
+    const key = activeKey();
     if (!key) {
-      toast('먼저 OpenAI API 키를 저장해 주세요');
+      toast(providerInfo().missingKeyToast);
       showTab('assistant');
       return;
     }
@@ -1303,22 +1684,7 @@
     const typing = addTyping();
 
     try {
-      const data = await fetchJSON(OPENAI, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer ' + key
-        },
-        body: JSON.stringify({
-          model: model,
-          messages: buildMessages(),
-          temperature: 0.4,
-          max_tokens: 900
-        })
-      }, 70000);
-      const reply = data && data.choices && data.choices[0] && data.choices[0].message
-        ? String(data.choices[0].message.content || '').trim()
-        : '';
+      const reply = provider === 'gemini' ? await askGemini(key, model) : await askOpenAI(key, model);
       if (typing.parentNode) typing.parentNode.removeChild(typing);
       state.chat.push({ role: 'assistant', content: reply || '(응답이 비어 있어요. 다시 시도해 주세요.)' });
       persistChat();
@@ -1356,14 +1722,48 @@
   }
 
   function updateKeyStates() {
-    const openaiKey = storageGet(K.openai, null);
-    const dataKey = storageGet(K.data, null);
-    const openaiState = maskState(K.openai);
-    if ($('#openai-state')) $('#openai-state').textContent = openaiState;
-    if ($('#ai-key-state')) $('#ai-key-state').textContent = openaiState;
+    const provider = activeProvider();
+    const key = activeKey();
+    const label = provider === 'gemini' ? 'Gemini' : 'OpenAI';
+
+    if ($('#openai-state')) $('#openai-state').textContent = maskState(K.openai);
+    if ($('#gemini-state')) $('#gemini-state').textContent = maskState(K.gemini);
     if ($('#datakey-state')) $('#datakey-state').textContent = maskState(K.data);
+    if ($('#ai-key-state')) $('#ai-key-state').textContent = maskState(providerKeyName(provider));
+    if ($('#ai-key-label')) $('#ai-key-label').textContent = label + ' API 키';
+    if ($('#ai-provider')) $('#ai-provider').value = provider;
+    if ($('#set-provider')) $('#set-provider').value = provider;
+
+    const aiKeyInput = $('#ai-key-input');
+    if (aiKeyInput) aiKeyInput.placeholder = provider === 'gemini' ? 'AIza...' : 'sk-...';
+    const help = $('#ai-key-help');
+    if (help) {
+      help.href = provider === 'gemini' ? 'https://aistudio.google.com/app/apikey' : 'https://platform.openai.com/api-keys';
+      help.textContent = provider === 'gemini' ? 'aistudio.google.com/app/apikey' : 'platform.openai.com/api-keys';
+    }
+    if ($('#ai-key-help-note')) {
+      $('#ai-key-help-note').textContent = provider === 'gemini'
+        ? '에서 무료로 발급합니다. 무료 한도 안에서는 요금이 들지 않아요.'
+        : '에서 발급합니다. 요금은 사용한 만큼만 과금됩니다.';
+    }
+    if ($('#ai-setup-desc')) {
+      $('#ai-setup-desc').textContent = provider === 'gemini'
+        ? 'Gemini API 키를 넣으면 지금 화면의 날씨·미세먼지·뉴스·지원사업을 함께 보면서 답합니다. 키는 이 브라우저에만 저장되고, 요청은 Google Gemini로만 갑니다. 무료 한도 안에서는 요금이 들지 않아요.'
+        : 'OpenAI API 키를 넣으면 지금 화면의 날씨·미세먼지·뉴스·지원사업을 함께 보면서 답합니다. 키는 이 브라우저에만 저장되고, 요청은 OpenAI로만 갑니다.';
+    }
+    if ($('#set-provider-note')) {
+      $('#set-provider-note').textContent = provider === 'gemini'
+        ? '지금 Gemini를 쓰고 있어요. 무료 한도 안에서는 요금이 들지 않고, 한도를 넘으면 잠시 뒤 다시 시도하면 됩니다.'
+        : '지금 OpenAI를 쓰고 있어요. 사용한 만큼 요금이 나갑니다. 무료로 쓰려면 Gemini를 고르세요.';
+    }
+    if ($('#ai-model-custom')) {
+      $('#ai-model-custom').placeholder = providerInfo().modelPlaceholder;
+    }
+
     const setup = $('#ai-setup');
-    if (setup) setup.hidden = !!openaiKey;
+    if (setup) setup.hidden = !!key;
+
+    const dataKey = storageGet(K.data, null);
 
     if (state.tab === 'benefits') {
       const notice = $('#benefit-key-notice');
@@ -1385,14 +1785,10 @@
     $('#th-pop').value = s.thresholds.pop;
     $('#th-keywords').value = s.keywords.join(', ');
     $('#air-station').value = s.airStation || '';
-    $('#ai-model').value = ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4.1', 'gpt-4o'].indexOf(s.model) === -1 ? '__custom' : s.model;
-    if ($('#ai-model').value === '__custom') {
-      $('#ai-model-custom-wrap').hidden = false;
-      $('#ai-model-custom').value = s.model;
-    } else {
-      $('#ai-model-custom-wrap').hidden = true;
-    }
+    renderModelSelect();
     $('#ai-context').checked = !!s.includeContext;
+    if ($('#ai-provider')) $('#ai-provider').value = s.provider;
+    if ($('#set-provider')) $('#set-provider').value = s.provider;
     updateKeyStates();
 
     const perm = ('Notification' in window) ? Notification.permission : 'unsupported';
@@ -1482,24 +1878,48 @@
     }, { enableHighAccuracy: false, timeout: 12000, maximumAge: 300000 });
   }
 
-  async function testOpenAI() {
+  async function testOpenAI(btnId, idleText) {
     const key = storageGet(K.openai, null);
-    if (!key) { toast('먼저 키를 저장해 주세요'); return; }
-    const btn = $('#ai-key-test');
-    btn.disabled = true;
-    btn.textContent = '확인 중…';
+    if (!key) { toast('먼저 OpenAI API 키를 저장해 주세요'); return; }
+    const btn = $(btnId || '#ai-key-test');
+    if (btn) { btn.disabled = true; btn.textContent = '확인 중…'; }
     try {
       const data = await fetchJSON('https://api.openai.com/v1/models', {
         headers: { 'Authorization': 'Bearer ' + key }
       }, 20000);
       const count = data && Array.isArray(data.data) ? data.data.length : 0;
-      toast('연결 성공 · 사용 가능한 모델 ' + count + '개');
+      toast('연결 성공 · 사용 가능한 OpenAI 모델 ' + count + '개');
     } catch (e) {
-      toast('연결 실패: ' + aiErrorText(e));
+      toast('연결 실패: ' + openaiErrorText(e));
     } finally {
-      btn.disabled = false;
-      btn.textContent = '연결 테스트';
+      if (btn) { btn.disabled = false; btn.textContent = idleText || '연결 테스트'; }
     }
+  }
+
+  async function testGemini(btnId, idleText) {
+    const key = storageGet(K.gemini, null);
+    if (!key) { toast('먼저 Gemini API 키를 저장해 주세요'); return; }
+    const btn = $(btnId || '#gemini-test');
+    if (btn) { btn.disabled = true; btn.textContent = '확인 중…'; }
+    try {
+      const data = await fetchJSON(GEMINI_BASE + '/models?key=' + encodeURIComponent(key), null, 20000);
+      const models = data && Array.isArray(data.models) ? data.models : [];
+      let usable = 0;
+      models.forEach(function (m) {
+        const methods = m && m.supportedGenerationMethods;
+        if (Array.isArray(methods) && methods.indexOf('generateContent') !== -1) usable++;
+      });
+      toast('연결 성공 · 쓸 수 있는 Gemini 모델 ' + usable + '개');
+    } catch (e) {
+      toast('연결 실패: ' + geminiErrorText(e));
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = idleText || '연결 테스트'; }
+    }
+  }
+
+  function testActiveKey() {
+    if (activeProvider() === 'gemini') testGemini('#ai-key-test', '연결 테스트');
+    else testOpenAI('#ai-key-test', '연결 테스트');
   }
 
   async function requestNotify() {
@@ -1597,21 +2017,25 @@
     });
 
     // AI
+    $('#ai-summary-copy').addEventListener('click', copyDashboardSummary);
+    $('#ai-provider').addEventListener('change', function () { setProvider(this.value); });
+    $('#set-provider').addEventListener('change', function () { setProvider(this.value); });
     $('#ai-key-save').addEventListener('click', function () {
       const v = $('#ai-key-input').value.trim();
       if (!v) { toast('키를 입력해 주세요'); return; }
-      storageSet(K.openai, v);
+      const provider = activeProvider();
+      storageSet(providerKeyName(provider), v);
       $('#ai-key-input').value = '';
       updateKeyStates();
-      renderChat();
-      toast('OpenAI 키를 저장했어요 (이 브라우저에만)');
+      toast((provider === 'gemini' ? 'Gemini' : 'OpenAI') + ' 키를 저장했어요 (이 브라우저에만)');
     });
     $('#ai-key-del').addEventListener('click', function () {
-      storageDel(K.openai);
+      const provider = activeProvider();
+      storageDel(providerKeyName(provider));
       updateKeyStates();
-      toast('키를 삭제했어요');
+      toast((provider === 'gemini' ? 'Gemini' : 'OpenAI') + ' 키를 삭제했어요');
     });
-    $('#ai-key-test').addEventListener('click', testOpenAI);
+    $('#ai-key-test').addEventListener('click', testActiveKey);
     $('#ai-clear').addEventListener('click', function () {
       state.chat = [];
       persistChat();
@@ -1625,13 +2049,12 @@
         $('#ai-model-custom').focus();
       } else {
         $('#ai-model-custom-wrap').hidden = true;
-        state.settings.model = v;
-        saveSettings();
+        saveModel(v);
       }
     });
     $('#ai-model-custom').addEventListener('change', function () {
       const v = $('#ai-model-custom').value.trim();
-      if (v) { state.settings.model = v; saveSettings(); }
+      if (v) saveModel(v);
     });
     $('#ai-context').addEventListener('change', function () {
       state.settings.includeContext = $('#ai-context').checked;
@@ -1671,6 +2094,20 @@
       updateKeyStates();
       toast('OpenAI 키를 삭제했어요');
     });
+    $('#gemini-save').addEventListener('click', function () {
+      const v = $('#gemini-input').value.trim();
+      if (!v) { toast('키를 입력해 주세요'); return; }
+      storageSet(K.gemini, v);
+      $('#gemini-input').value = '';
+      updateKeyStates();
+      toast('Gemini 키를 저장했어요 (이 브라우저에만)');
+    });
+    $('#gemini-del').addEventListener('click', function () {
+      storageDel(K.gemini);
+      updateKeyStates();
+      toast('Gemini 키를 삭제했어요');
+    });
+    $('#gemini-test').addEventListener('click', function () { testGemini('#gemini-test', '연결 테스트'); });
     $('#datakey-save').addEventListener('click', function () {
       const v = $('#datakey-input').value.trim();
       if (!v) { toast('인증키를 입력해 주세요'); return; }

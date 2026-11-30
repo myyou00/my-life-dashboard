@@ -1,10 +1,10 @@
 /* 내 삶 대시보드 — 서비스 워커
- * 앱 화면 파일만 캐시합니다. 외부 API 응답(날씨·뉴스·지원사업·OpenAI)은
+ * 앱 화면 파일만 캐시합니다. 외부 API 응답(날씨·뉴스·지원사업·OpenAI·Gemini)은
  * 캐시하지 않고 항상 네트워크로 보냅니다.
  */
 'use strict';
 
-const CACHE = 'mld-shell-v1.0.0';
+const CACHE = 'mld-shell-v1.1.0';
 const SHELL = [
   './',
   './index.html',

@@ -169,11 +169,22 @@
 
   <!-- ================= AI 비서 ================= -->
   <section class="view" id="view-assistant" data-view="assistant" hidden>
+    <article class="card">
+      <div class="card-head">
+        <div>
+          <h2>오늘 대시보드 요약 복사</h2>
+          <p class="muted tiny">지금 화면의 날씨·예보, 미세먼지·추세, 주요 뉴스, 지원사업 매칭, 알림 현황을 한 번에 복사합니다. Claude 앱에 붙여넣어 바로 쓰세요.</p>
+        </div>
+      </div>
+      <button id="ai-summary-copy" class="primary-btn wide-btn" type="button">📋 오늘 요약 복사 (Claude 앱용)</button>
+      <p class="muted tiny" id="ai-summary-state">아래 입력창에 적어 둔 내용도 함께 복사됩니다.</p>
+    </article>
+
     <div class="card notice" id="ai-setup">
       <h2>내 비서에게 일 시키기</h2>
-      <p class="muted tiny">OpenAI API 키를 넣으면 지금 화면의 날씨·미세먼지·뉴스·지원사업을 함께 보면서 답합니다. 키는 이 브라우저에만 저장되고, 요청은 OpenAI로만 갑니다.</p>
+      <p class="muted tiny" id="ai-setup-desc">OpenAI API 키를 넣으면 지금 화면의 날씨·미세먼지·뉴스·지원사업을 함께 보면서 답합니다. 키는 이 브라우저에만 저장되고, 요청은 OpenAI로만 갑니다.</p>
       <div class="field">
-        <label for="ai-key-input">OpenAI API 키</label>
+        <label for="ai-key-input" id="ai-key-label">OpenAI API 키</label>
         <div class="input-row">
           <input id="ai-key-input" type="password" placeholder="sk-..." autocomplete="off" spellcheck="false">
           <button id="ai-key-save" class="primary-btn" type="button">저장</button>
@@ -186,24 +197,24 @@
           <button id="ai-key-del" class="ghost-btn danger" type="button">삭제</button>
         </span>
       </div>
-      <p class="muted tiny"><a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">platform.openai.com/api-keys</a>에서 발급합니다. 요금은 사용한 만큼만 과금됩니다.</p>
+      <p class="muted tiny"><a id="ai-key-help" href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">platform.openai.com/api-keys</a><span id="ai-key-help-note">에서 발급합니다. 요금은 사용한 만큼만 과금됩니다.</span></p>
     </div>
 
     <div class="ai-head">
-      <label class="select-label">모델
-        <select id="ai-model">
-          <option value="gpt-4o-mini">gpt-4o-mini · 빠르고 저렴</option>
-          <option value="gpt-4.1-mini">gpt-4.1-mini · 균형</option>
-          <option value="gpt-4.1">gpt-4.1 · 고성능</option>
-          <option value="gpt-4o">gpt-4o</option>
-          <option value="__custom">직접 입력…</option>
+      <label class="select-label">제공자
+        <select id="ai-provider">
+          <option value="openai">OpenAI (유료)</option>
+          <option value="gemini">Google Gemini (무료)</option>
         </select>
+      </label>
+      <label class="select-label">모델
+        <select id="ai-model"></select>
       </label>
       <button id="ai-clear" class="ghost-btn" type="button">대화 지우기</button>
     </div>
     <div class="field" id="ai-model-custom-wrap" hidden>
       <label for="ai-model-custom">모델 이름</label>
-      <input id="ai-model-custom" type="text" placeholder="예: gpt-4.1-mini" autocomplete="off" spellcheck="false">
+      <input id="ai-model-custom" type="text" placeholder="예: gemini-2.5-flash" autocomplete="off" spellcheck="false">
     </div>
 
     <label class="switch">
@@ -245,6 +256,15 @@
       <p class="muted tiny">키는 이 브라우저(localStorage)에만 저장됩니다. 저장소에는 어떤 키도 들어가지 않습니다.</p>
 
       <div class="field">
+        <label for="set-provider">AI 제공자</label>
+        <select id="set-provider">
+          <option value="openai">OpenAI (유료 · gpt 모델)</option>
+          <option value="gemini">Google Gemini (무료 한도 있음)</option>
+        </select>
+        <p class="muted tiny" id="set-provider-note">OpenAI는 사용한 만큼 요금이 나갑니다. 무료로 쓰려면 Gemini를 고르세요.</p>
+      </div>
+
+      <div class="field">
         <label for="openai-input">OpenAI API 키</label>
         <div class="input-row">
           <input id="openai-input" type="password" placeholder="sk-..." autocomplete="off" spellcheck="false">
@@ -255,6 +275,22 @@
         <span class="muted tiny" id="openai-state">저장된 키 없음</span>
         <button id="openai-del" class="ghost-btn danger" type="button">삭제</button>
       </div>
+
+      <div class="field">
+        <label for="gemini-input">Gemini API 키</label>
+        <div class="input-row">
+          <input id="gemini-input" type="password" placeholder="AIza..." autocomplete="off" spellcheck="false">
+          <button id="gemini-save" class="primary-btn" type="button">저장</button>
+        </div>
+      </div>
+      <div class="row-between">
+        <span class="muted tiny" id="gemini-state">저장된 키 없음</span>
+        <span class="row-actions">
+          <button id="gemini-test" class="ghost-btn" type="button">연결 테스트</button>
+          <button id="gemini-del" class="ghost-btn danger" type="button">삭제</button>
+        </span>
+      </div>
+      <p class="muted tiny"><a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">aistudio.google.com/app/apikey</a>에서 무료로 발급합니다. 무료 한도 안에서는 요금이 들지 않아요.</p>
 
       <div class="field">
         <label for="datakey-input">data.go.kr 인증키 (보조금24 · 기상청 · 에어코리아)</label>

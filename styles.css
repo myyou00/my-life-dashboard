@@ -268,7 +268,9 @@ button { font-family: inherit; font-size: 14px; }
 .steps b { color: var(--text); }
 
 /* ---------- assistant ---------- */
-.ai-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ai-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; row-gap: 8px; }
+.ai-head .select-label { min-width: 0; }
+.ai-head select { max-width: 100%; }
 .select-label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 select {
   height: 38px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--line);
