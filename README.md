@@ -13,7 +13,7 @@
 | --- | --- | --- |
 | 날씨 | Open-Meteo Forecast API | ✅ 바로 됨 |
 | 미세먼지·대기질 | Open-Meteo Air Quality API | ✅ 바로 됨 |
-| 뉴스 | Google 뉴스 RSS (rss2json 경유, 실패 시 공개 프록시) | ✅ 바로 됨 |
+| 뉴스 | Google 뉴스 RSS (rss2json, 오래된 기사뿐이면 공개 프록시로 한 번 더 확인) | ✅ 바로 됨 |
 | 지원사업(보조금24) | `api.odcloud.kr/api/gov24/v3/serviceList` | 🔑 data.go.kr 인증키 |
 | 기상청 단기예보 (선택) | `apis.data.go.kr` 단기예보 조회서비스 | 🔑 data.go.kr 인증키 + 활용신청 |
 | 에어코리아 측정소 (선택) | `apis.data.go.kr` 대기질 | 🔑 data.go.kr 인증키 + 측정소 이름 |
@@ -60,7 +60,7 @@
 - **뉴스** — 주요·경제·기술·세계·스포츠 Google 뉴스 헤드라인
 - **지원사업** — 보조금24 목록, 검색, 분야 필터, 관심 키워드만 보기, 더 보기(페이지)
 - **비서** — 오늘 요약 복사(Claude 앱용), 제공자(OpenAI·Gemini)와 모델 선택, 대시보드 데이터를 시스템 프롬프트에 자동 포함, 빠른 질문 칩, 대화 저장
-- **설정** — 위치 검색/현재 위치, AI 제공자와 API 키(OpenAI·Gemini·data.go.kr), 알림 기준(초미세먼지·미세먼지·일교차·강수확률),
+- **설정** — 위치 검색/현재 위치, AI 제공자와 API 키(OpenAI·Gemini·data.go.kr)와 연결 테스트(OpenAI·Gemini), 알림 기준(초미세먼지·미세먼지·일교차·강수확률),
   관심 키워드, 휴대폰 알림 권한, 앱 설치, 저장 데이터 초기화
 
 ## 알림 기준
@@ -103,5 +103,5 @@ python3 -m http.server 8080   # http://localhost:8080
 
 - 저장소에 비밀키를 커밋하지 않습니다. 키 입력란은 `type="password"`이며 저장 위치는 `localStorage`뿐입니다.
 - 앱을 공용 기기에서 쓰지 마세요. 기기를 넘길 때는 설정 → **저장된 데이터 모두 지우기**로 키를 삭제하세요.
-- 뉴스는 CORS 프록시(rss2json, 실패 시 allorigins/codetabs)를 거치므로, 그 요청에는 키가 실리지 않습니다.
+- 뉴스는 CORS 프록시(rss2json, 필요 시 allorigins/codetabs)를 거치므로, 그 요청에는 키가 실리지 않습니다.
 - data.go.kr·OpenAI·Gemini 요청은 브라우저에서 해당 서비스로 직접 갑니다(중간 서버 없음).

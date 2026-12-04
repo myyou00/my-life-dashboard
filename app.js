@@ -7,7 +7,7 @@
 
 (function () {
   // ---------------------------------------------------------------- 상수
-  const VERSION = '1.1.1';
+  const VERSION = '1.1.2';
   const TZ = 'Asia/Seoul';
   const OPEN_METEO = 'https://api.open-meteo.com/v1/forecast';
   const OPEN_METEO_AIR = 'https://air-quality-api.open-meteo.com/v1/air-quality';
@@ -672,41 +672,82 @@
     }).filter(function (i) { return i.title; });
   }
 
+  // 공개 프록시 — 앞에서부터 시도합니다. 'json'은 allorigins의 {contents: "<xml>"} 응답 형식입니다.
+  const RSS_PROXIES = [
+    { kind: 'json', url: 'https://api.allorigins.win/get?url=' },
+    { kind: 'text', url: 'https://api.allorigins.win/raw?url=' },
+    { kind: 'text', url: 'https://api.codetabs.com/v1/proxy?quest=' }
+  ];
+  // 이보다 오래된 기사만 있으면 다른 경로도 확인합니다.
+  const NEWS_FRESH_MS = 3 * 60 * 60 * 1000;
+  // 공개 프록시는 느리거나 죽어 있을 때가 있어, 확인에 쓰는 시간을 묶어 둡니다.
+  const NEWS_PROXY_BUDGET_MS = 9000;
+
+  function newsNewestTs(items) {
+    let newest = 0;
+    (items || []).forEach(function (it) {
+      const d = parseDate(it.pub);
+      if (d && d.getTime() > newest) newest = d.getTime();
+    });
+    return newest;
+  }
+
+  function fetchNewsRss2Json(feedUrl) {
+    const url = 'https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent(feedUrl) + '&count=20';
+    return fetchJSON(url, null, 15000).then(function (data) {
+      if (!data || data.status !== 'ok' || !Array.isArray(data.items) || !data.items.length) {
+        throw new Error((data && data.message) || 'rss2json 응답이 비어 있어요');
+      }
+      return data.items.map(function (it) {
+        const meta = cleanTitle(it.title);
+        return {
+          title: meta.title,
+          source: meta.source || (it.author || ''),
+          link: it.link,
+          pub: pubDateUtc(it.pubDate)
+        };
+      });
+    });
+  }
+
+  function fetchNewsProxy(proxy, feedUrl) {
+    return fetchJSON(proxy.url + encodeURIComponent(feedUrl), null, 7000).then(function (data) {
+      const xml = proxy.kind === 'json'
+        ? String((data && data.contents) || '')
+        : String((data && data.raw) || '');
+      const items = parseRssXml(xml, 20);
+      if (!items.length) throw new Error('프록시 응답이 비어 있어요');
+      return items;
+    });
+  }
+
   async function fetchNews(topicId) {
     const topic = NEWS_TOPICS.find(function (t) { return t.id === topicId; }) || NEWS_TOPICS[0];
-    // 1) rss2json (CORS 지원)
-    try {
-      const url = 'https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent(topic.url) + '&count=20';
-      const data = await fetchJSON(url, null, 20000);
-      if (data && data.status === 'ok' && Array.isArray(data.items) && data.items.length) {
-        return data.items.map(function (it) {
-          const meta = cleanTitle(it.title);
-          return {
-            title: meta.title,
-            source: meta.source || (it.author || ''),
-            link: it.link,
-            pub: it.pubDate
-          };
-        });
-      }
-      throw new Error((data && data.message) || 'rss2json 응답이 비어 있어요');
-    } catch (first) {
-      // 2) 공개 프록시로 원본 RSS 직접 받기
-      const proxies = [
-        'https://api.allorigins.win/raw?url=',
-        'https://api.codetabs.com/v1/proxy?quest='
-      ];
-      for (let i = 0; i < proxies.length; i++) {
-        try {
-          const res = await fetch(proxies[i] + encodeURIComponent(topic.url));
-          if (!res.ok) throw new Error('HTTP ' + res.status);
-          const xml = await res.text();
-          const items = parseRssXml(xml, 20);
-          if (items.length) return items;
-        } catch (e) { /* 다음 프록시 */ }
-      }
-      throw first;
+    let best = null;
+    let firstError = null;
+    const keep = function (items) {
+      if (!items || !items.length) return false;
+      if (!best || newsNewestTs(items) > newsNewestTs(best)) best = items;
+      return true;
+    };
+    const attempt = function (job) {
+      return job.then(keep, function (err) {
+        if (!firstError) firstError = err;
+        return false;
+      });
+    };
+
+    // rss2json이 빠르게 답하고, Google 뉴스 내용이 하루 이상 늦게 갱신될 때가 있습니다.
+    // 그래서 rss2json이 실패하거나 오래된 기사뿐일 때만 공개 프록시를 확인합니다.
+    await attempt(fetchNewsRss2Json(topic.url));
+    const staleBefore = Date.now() - NEWS_FRESH_MS;
+    const deadline = Date.now() + NEWS_PROXY_BUDGET_MS;
+    for (let i = 0; i < RSS_PROXIES.length && (!best || newsNewestTs(best) < staleBefore); i++) {
+      if (Date.now() >= deadline) break;
+      await attempt(fetchNewsProxy(RSS_PROXIES[i], topic.url));
     }
+    if (best) return best;
+    throw firstError || new Error('뉴스를 불러오지 못했어요');
   }
 
   function renderNewsTopics() {
@@ -765,9 +806,18 @@
     }
   }
 
+  // rss2json은 시간대를 떼고 'YYYY-MM-DD HH:mm:ss'로 줍니다. Google 뉴스 RSS는 GMT 기준이라
+  // 그대로 두면 기사 시각이 9시간 이르게 나옵니다. 이 형식이면 UTC로 못 박아 둡니다.
+  function pubDateUtc(text) {
+    const raw = String(text || '').trim();
+    if (!raw) return '';
+    if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/.test(raw)) return raw.replace(' ', 'T') + 'Z';
+    return raw;
+  }
+
   function parseDate(text) {
     if (!text) return null;
-    const d = new Date(String(text).replace(' ', 'T'));
+    const d = new Date(String(text).trim());
     return isNaN(d.getTime()) ? null : d;
   }
 
@@ -796,7 +846,8 @@
       a.appendChild(el('span', 'n-meta', metaBits.join(' · ')));
       list.appendChild(a);
     });
-    $('#news-updated').textContent = '업데이트 ' + timeAgo(state.news.ts) + ' · Google 뉴스';
+    $('#news-updated').textContent = '업데이트 ' + timeAgo(state.news.ts) +
+      (newsNewestTs(items) ? ' · 최신 기사 ' + timeAgo(newsNewestTs(items)) : '') + ' · Google 뉴스';
   }
 
   // ---------------------------------------------------------------- 지원사업
@@ -1157,11 +1208,17 @@
     } catch (e) { return false; }
   }
 
+  // 하루 한 번 중복 방지용 날짜 키 — 기기 시간대와 무관하게 한국 날짜로 셉니다.
+  function kstDayKey(date) {
+    const t = (date || new Date()).getTime() + 9 * 60 * 60 * 1000;
+    return new Date(t).toISOString().slice(0, 10);
+  }
+
   async function maybeNotify() {
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
     const alerts = computeAlerts().filter(function (a) { return a.level !== 'info'; });
     if (!alerts.length) return;
-    const today = new Date().toISOString().slice(0, 10);
+    const today = kstDayKey();
     const seen = storageGet(K.notified, {}) || {};
     const fresh = alerts.filter(function (a) { return seen[a.key] !== today; });
     if (!fresh.length) return;
@@ -2226,6 +2283,7 @@
       toast('Gemini 키를 삭제했어요');
     });
     $('#gemini-test').addEventListener('click', function () { testGemini('#gemini-test', '연결 테스트'); });
+    $('#openai-test').addEventListener('click', function () { testOpenAI('#openai-test', '연결 테스트'); });
     $('#datakey-save').addEventListener('click', function () {
       const v = $('#datakey-input').value.trim();
       if (!v) { toast('인증키를 입력해 주세요'); return; }
