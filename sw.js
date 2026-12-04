@@ -4,12 +4,12 @@
  */
 'use strict';
 
-const CACHE = 'mld-shell-v1.1.2';
+const CACHE = 'mld-shell-v1.1.3';
 const SHELL = [
   './',
   './index.html',
-  './styles.css?v=1.1.2',
-  './app.js?v=1.1.2',
+  './styles.css?v=1.1.3',
+  './app.js?v=1.1.3',
   './manifest.webmanifest',
   './icon.svg',
   './icons/icon-192.png',

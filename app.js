@@ -7,7 +7,7 @@
 
 (function () {
   // ---------------------------------------------------------------- 상수
-  const VERSION = '1.1.2';
+  const VERSION = '1.1.3';
   const TZ = 'Asia/Seoul';
   const OPEN_METEO = 'https://api.open-meteo.com/v1/forecast';
   const OPEN_METEO_AIR = 'https://air-quality-api.open-meteo.com/v1/air-quality';
@@ -78,12 +78,34 @@
     }
   };
 
+  // Google 뉴스 RSS. news.google.com 주소는 rss2json 쪽 캐시가 하루 넘게 늦을 때가 있어
+  // news.google.co.kr을 먼저 쓰고, 실패하면 .com으로 물러섭니다(alt).
   const NEWS_TOPICS = [
-    { id: 'main', label: '주요', url: 'https://news.google.com/rss?hl=ko&gl=KR&ceid=KR:ko' },
-    { id: 'biz', label: '경제', url: 'https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=ko&gl=KR&ceid=KR:ko' },
-    { id: 'tech', label: '기술', url: 'https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=ko&gl=KR&ceid=KR:ko' },
-    { id: 'world', label: '세계', url: 'https://news.google.com/rss/headlines/section/topic/WORLD?hl=ko&gl=KR&ceid=KR:ko' },
-    { id: 'sports', label: '스포츠', url: 'https://news.google.com/rss/headlines/section/topic/SPORTS?hl=ko&gl=KR&ceid=KR:ko' }
+    {
+      id: 'main', label: '주요',
+      url: 'https://news.google.co.kr/rss?hl=ko&gl=KR&ceid=KR:ko',
+      alt: 'https://news.google.com/rss?hl=ko&gl=KR&ceid=KR:ko'
+    },
+    {
+      id: 'biz', label: '경제',
+      url: 'https://news.google.co.kr/rss/headlines/section/topic/BUSINESS?hl=ko&gl=KR&ceid=KR:ko',
+      alt: 'https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=ko&gl=KR&ceid=KR:ko'
+    },
+    {
+      id: 'tech', label: '기술',
+      url: 'https://news.google.co.kr/rss/headlines/section/topic/TECHNOLOGY?hl=ko&gl=KR&ceid=KR:ko',
+      alt: 'https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=ko&gl=KR&ceid=KR:ko'
+    },
+    {
+      id: 'world', label: '세계',
+      url: 'https://news.google.co.kr/rss/headlines/section/topic/WORLD?hl=ko&gl=KR&ceid=KR:ko',
+      alt: 'https://news.google.com/rss/headlines/section/topic/WORLD?hl=ko&gl=KR&ceid=KR:ko'
+    },
+    {
+      id: 'sports', label: '스포츠',
+      url: 'https://news.google.co.kr/rss/headlines/section/topic/SPORTS?hl=ko&gl=KR&ceid=KR:ko',
+      alt: 'https://news.google.com/rss/headlines/section/topic/SPORTS?hl=ko&gl=KR&ceid=KR:ko'
+    }
   ];
 
   const WMO = {
@@ -740,6 +762,7 @@
     // rss2json이 빠르게 답하고, Google 뉴스 내용이 하루 이상 늦게 갱신될 때가 있습니다.
     // 그래서 rss2json이 실패하거나 오래된 기사뿐일 때만 공개 프록시를 확인합니다.
     await attempt(fetchNewsRss2Json(topic.url));
+    if (!best && topic.alt) await attempt(fetchNewsRss2Json(topic.alt));
     const staleBefore = Date.now() - NEWS_FRESH_MS;
     const deadline = Date.now() + NEWS_PROXY_BUDGET_MS;
     for (let i = 0; i < RSS_PROXIES.length && (!best || newsNewestTs(best) < staleBefore); i++) {
